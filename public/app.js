@@ -23,6 +23,9 @@ const todayISO = () => {
 };
 
 async function api(url, options = {}) {
+  if (window.LocalStore) {
+    return window.LocalStore.handle(url, options);
+  }
   const res = await fetch(url, {
     headers: { 'Content-Type': 'application/json' },
     ...options,
