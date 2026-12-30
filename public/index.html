@@ -1,0 +1,387 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>FinanMoto — Organização Financeira & Trabalho</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Sidebar (Desktop) / Bottom Nav (Mobile) -->
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-logo">FM</div>
+        <div>
+          <div class="brand-name">FinanMoto</div>
+          <div class="brand-sub">Finanças &amp; Trabalho</div>
+        </div>
+      </div>
+
+      <nav class="nav">
+        <button class="nav-item active" data-tab="dashboard">
+          <span class="nav-icon">◫</span>
+          <span class="nav-label">Início</span>
+        </button>
+        <button class="nav-item" data-tab="transactions">
+          <span class="nav-icon">⇅</span>
+          <span class="nav-label">Lançamentos</span>
+        </button>
+        <button class="nav-item" data-tab="bills">
+          <span class="nav-icon">☷</span>
+          <span class="nav-label">Contas</span>
+          <span class="nav-badge hidden" id="nav-bills-badge">0</span>
+        </button>
+        <button class="nav-item" data-tab="moto">
+          <span class="nav-icon">⌖</span>
+          <span class="nav-label">Trabalho</span>
+        </button>
+        <button class="nav-item" data-tab="ai">
+          <span class="nav-icon">✦</span>
+          <span class="nav-label">Assistente</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <button class="btn-ghost btn-sm" id="theme-toggle" title="Alternar tema">
+          <span id="theme-icon">☾</span>
+          <span id="theme-label">Modo Escuro</span>
+        </button>
+      </div>
+    </aside>
+
+    <!-- Main Content -->
+    <main class="main">
+      <header class="topbar">
+        <div class="topbar-title-wrap">
+          <h1 id="page-title">Visão Geral</h1>
+          <p class="subtitle" id="page-subtitle">Acompanhe seus ganhos, gastos, boletos e quilometragem.</p>
+        </div>
+        <div class="topbar-actions">
+          <button class="btn-ghost btn-sm mobile-theme-btn" id="mobile-theme-toggle" title="Alternar tema">☾</button>
+          <input type="month" id="global-month" class="input-month" title="Filtrar mês" />
+          <button class="btn-primary" id="btn-quick-tx">+ Lançar</button>
+        </div>
+      </header>
+
+      <!-- TAB: DASHBOARD -->
+      <section class="tab-view active" id="tab-dashboard">
+        <div class="kpi-grid">
+          <div class="kpi-card">
+            <div class="kpi-label">Saldo do Mês</div>
+            <div class="kpi-value" id="kpi-month-net">R$ 0,00</div>
+            <div class="kpi-meta" id="kpi-month-breakdown">Ganhos R$ 0,00 · Gastos R$ 0,00</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">Ganhos Hoje</div>
+            <div class="kpi-value text-green" id="kpi-today-income">R$ 0,00</div>
+            <div class="kpi-meta" id="kpi-today-net">Líquido hoje: R$ 0,00</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">Gastos Hoje</div>
+            <div class="kpi-value text-red" id="kpi-today-expense">R$ 0,00</div>
+            <div class="kpi-meta" id="kpi-bills-summary">0 contas pendentes</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">KM Rodados (Mês)</div>
+            <div class="kpi-value" id="kpi-month-km">0 km</div>
+            <div class="kpi-meta" id="kpi-km-rate">R$ 0,00 / km</div>
+          </div>
+        </div>
+
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-header">
+              <h2>Últimos 7 dias</h2>
+              <div class="legend">
+                <span class="legend-item"><i class="dot green"></i> Ganhos</span>
+                <span class="legend-item"><i class="dot red"></i> Gastos</span>
+              </div>
+            </div>
+            <div id="chart-7days" class="chart-box"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h2>Gastos por Categoria</h2>
+              <span class="muted">Mês atual</span>
+            </div>
+            <div id="chart-categories" class="category-list"></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2>Próximas Contas</h2>
+            <button class="btn-link" data-goto="bills">Ver todas</button>
+          </div>
+          <div id="dash-bills-list" class="simple-list"></div>
+        </div>
+      </section>
+
+      <!-- TAB: TRANSACTIONS -->
+      <section class="tab-view" id="tab-transactions">
+        <div class="card">
+          <div class="filters-bar">
+            <input type="text" id="tx-search" class="input" placeholder="Buscar descrição ou categoria..." />
+            <select id="tx-filter-type" class="input">
+              <option value="">Todos os tipos</option>
+              <option value="income">Ganhos</option>
+              <option value="expense">Gastos</option>
+            </select>
+            <select id="tx-filter-cat" class="input">
+              <option value="Todas">Todas categorias</option>
+              <option value="Trabalho/Entregas">Trabalho/Entregas</option>
+              <option value="Combustível">Combustível</option>
+              <option value="Mercado">Mercado</option>
+              <option value="Alimentação">Alimentação</option>
+              <option value="Manutenção Moto">Manutenção Moto</option>
+              <option value="Adicionais">Adicionais</option>
+              <option value="Contas">Contas</option>
+              <option value="Renda Extra">Renda Extra</option>
+              <option value="Outros">Outros</option>
+            </select>
+            <button class="btn-primary" id="btn-new-tx-2">+ Adicionar</button>
+          </div>
+          <div class="table-wrap">
+            <table class="table">
+              <thead>
+                <tr>
+                  <th>Data</th>
+                  <th>Descrição</th>
+                  <th>Categoria</th>
+                  <th>Origem</th>
+                  <th class="right">Valor</th>
+                  <th></th>
+                </tr>
+              </thead>
+              <tbody id="tx-table-body"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB: BILLS -->
+      <section class="tab-view" id="tab-bills">
+        <div class="grid-bills">
+          <div class="card">
+            <div class="card-header">
+              <h2>Nova Conta</h2>
+            </div>
+            <form id="bill-form" class="stack-form">
+              <label>
+                <span>Nome da conta</span>
+                <input type="text" id="bill-title" class="input" placeholder="Ex: Internet, Luz, Parcela Moto" required />
+              </label>
+              <div class="form-row">
+                <label>
+                  <span>Valor (R$)</span>
+                  <input type="number" step="0.01" min="0.01" id="bill-amount" class="input" placeholder="99,90" required />
+                </label>
+                <label>
+                  <span>Vencimento</span>
+                  <input type="date" id="bill-due" class="input" required />
+                </label>
+              </div>
+              <div class="form-row">
+                <label>
+                  <span>Frequência</span>
+                  <select id="bill-type" class="input">
+                    <option value="single">Único (1x)</option>
+                    <option value="recurring">Recorrente (todo mês)</option>
+                    <option value="installment">Parcelado</option>
+                  </select>
+                </label>
+                <label id="bill-installments-wrap" class="hidden">
+                  <span>Qtd. parcelas</span>
+                  <input type="number" min="2" max="120" id="bill-installments" class="input" placeholder="Ex: 30" value="12" />
+                </label>
+              </div>
+              <label>
+                <span>Categoria</span>
+                <select id="bill-category" class="input">
+                  <option value="Contas">Contas</option>
+                  <option value="Manutenção Moto">Manutenção Moto</option>
+                  <option value="Outros">Outros</option>
+                </select>
+              </label>
+              <button type="submit" class="btn-primary">Cadastrar Conta</button>
+            </form>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h2>Contas</h2>
+              <div class="segmented" id="bill-filter-tabs">
+                <button class="seg-btn active" data-status="all">Todos</button>
+                <button class="seg-btn" data-status="pending">Pendentes</button>
+                <button class="seg-btn" data-status="paid">Pagos</button>
+              </div>
+            </div>
+            <div id="bills-list" class="bills-container"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB: TRABALHO & KM -->
+      <section class="tab-view" id="tab-moto">
+        <div class="grid-moto">
+          <div class="card">
+            <div class="card-header">
+              <h2 id="moto-form-title">Registrar Dia de Trabalho</h2>
+              <button type="button" class="btn-link hidden" id="moto-cancel-edit">Cancelar edição</button>
+            </div>
+            <form id="moto-form" class="stack-form">
+              <input type="hidden" id="moto-edit-id" value="" />
+              <label>
+                <span>Data</span>
+                <input type="date" id="moto-date" class="input" required />
+              </label>
+              <div class="form-row">
+                <label>
+                  <span>KM Inicial</span>
+                  <input type="number" step="0.1" min="0" id="moto-start-km" class="input" placeholder="Ex: 45200" required />
+                </label>
+                <label>
+                  <span>KM Final (opcional de manhã)</span>
+                  <input type="number" step="0.1" min="0" id="moto-end-km" class="input" placeholder="Preencher à noite" />
+                </label>
+              </div>
+              <div class="form-row">
+                <label>
+                  <span>Ganho do dia (R$)</span>
+                  <input type="number" step="0.01" min="0" id="moto-earnings" class="input" placeholder="0,00" />
+                </label>
+                <label>
+                  <span>Combustível (R$)</span>
+                  <input type="number" step="0.01" min="0" id="moto-fuel" class="input" placeholder="0,00" />
+                </label>
+              </div>
+              <div class="form-row">
+                <label>
+                  <span>Adicionais (R$)</span>
+                  <input type="number" step="0.01" min="0" id="moto-extra" class="input" placeholder="0,00" />
+                </label>
+                <label>
+                  <span>Observação</span>
+                  <input type="text" id="moto-notes" class="input" placeholder="Ex: Almoço, pedágio" />
+                </label>
+              </div>
+
+              <div class="moto-preview" id="moto-preview">
+                <span>KM Rodados: <strong id="prev-km">0 km</strong></span>
+                <span>Lucro: <strong id="prev-profit">R$ 0,00</strong></span>
+                <span>Média: <strong id="prev-rate">R$ 0,00/km</strong></span>
+              </div>
+
+              <button type="submit" class="btn-primary" id="moto-submit-btn">Salvar Registro</button>
+            </form>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h2>Histórico de Trabalho</h2>
+            </div>
+            <div class="table-wrap">
+              <table class="table">
+                <thead>
+                  <tr>
+                    <th>Data</th>
+                    <th>KM Inicial → Final</th>
+                    <th>Rodado</th>
+                    <th>Ganho</th>
+                    <th>Combustível</th>
+                    <th>Adicionais</th>
+                    <th>Lucro</th>
+                    <th>R$/km</th>
+                    <th>Status</th>
+                    <th></th>
+                  </tr>
+                </thead>
+                <tbody id="moto-table-body"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB: ASSISTENTE IA -->
+      <section class="tab-view" id="tab-ai">
+        <div class="card ai-card">
+          <div class="card-header">
+            <div>
+              <h2>Assistente Financeiro IA</h2>
+              <p class="muted">Escreva naturalmente o que você gastou, ganhou ou rodou. Se quiser, você pode editar qualquer lançamento depois.</p>
+            </div>
+          </div>
+          <div id="ai-chat-feed" class="ai-chat-feed"></div>
+          <div class="ai-quick-chips">
+            <button type="button" class="chip" data-msg="Gastei 10 no mercado">Gastei 10 no mercado</button>
+            <button type="button" class="chip" data-msg="Comprei 30 de gasolina">Comprei 30 de gasolina</button>
+            <button type="button" class="chip" data-msg="Ganhei 150 de entregas">Ganhei 150 de entregas</button>
+            <button type="button" class="chip" data-msg="Rodei 85 km hoje">Rodei 85 km hoje</button>
+            <button type="button" class="chip" data-msg="Resumo">Resumo</button>
+          </div>
+          <form id="ai-chat-form" class="ai-chat-form">
+            <input type="text" id="ai-chat-input" class="input" placeholder='Ex: "Gastei 25 no almoço" ou "Ganhei 180 hoje"' required />
+            <button type="submit" class="btn-primary">Enviar</button>
+          </form>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- MODAL: NEW / EDIT TRANSACTION -->
+  <div class="modal-backdrop hidden" id="tx-modal">
+    <div class="modal">
+      <div class="modal-header">
+        <h3 id="tx-modal-title">Novo Lançamento</h3>
+        <button class="btn-icon" id="close-tx-modal">✕</button>
+      </div>
+      <form id="tx-form" class="stack-form">
+        <input type="hidden" id="tx-edit-id" value="" />
+        <div class="segmented" id="tx-type-seg">
+          <button type="button" class="seg-btn active" data-type="expense">Gasto</button>
+          <button type="button" class="seg-btn" data-type="income">Ganho</button>
+        </div>
+        <div class="form-row">
+          <label>
+            <span>Valor (R$)</span>
+            <input type="number" step="0.01" min="0.01" id="tx-amount" class="input" placeholder="10,00" required />
+          </label>
+          <label>
+            <span>Data</span>
+            <input type="date" id="tx-date" class="input" required />
+          </label>
+        </div>
+        <label>
+          <span>Categoria</span>
+          <select id="tx-category" class="input">
+            <option value="Mercado">Mercado</option>
+            <option value="Combustível">Combustível</option>
+            <option value="Alimentação">Alimentação</option>
+            <option value="Manutenção Moto">Manutenção Moto</option>
+            <option value="Adicionais">Adicionais</option>
+            <option value="Contas">Contas</option>
+            <option value="Trabalho/Entregas">Trabalho/Entregas</option>
+            <option value="Renda Extra">Renda Extra</option>
+            <option value="Outros">Outros</option>
+          </select>
+        </label>
+        <label>
+          <span>Descrição</span>
+          <input type="text" id="tx-description" class="input" placeholder="Ex: Compras no mercado" required />
+        </label>
+        <button type="submit" class="btn-primary">Salvar Lançamento</button>
+      </form>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="app.js"></script>
+</body>
+</html>
