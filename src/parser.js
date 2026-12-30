@@ -63,11 +63,6 @@ function cleanDescription(originalText, wordsToStrip) {
   return result.charAt(0).toUpperCase() + result.slice(1);
 }
 
-/**
- * Splits a multi-item sentence like:
- * "comprei 10 no mercado, 20 na feira e ganhei 500 reias"
- * into individual clauses.
- */
 function splitClauses(text) {
   return text
     .split(/(?:[,;\n]+|\s+e\s+)/i)
@@ -75,28 +70,29 @@ function splitClauses(text) {
     .filter(Boolean);
 }
 
-function processSingleClause(clause, inheritedVerb = null) {
+async function processSingleClause(clause, inheritedVerb = null) {
   const norm = normalizeText(clause);
 
   // Pay a bill
   const payBillMatch = norm.match(/(?:paguei|pagar|quitei)\s+(?:o\s+|a\s+)?(?:boleto|conta)\s*(?:da|do|de)?\s*(.+)/);
   if (payBillMatch) {
     const targetQuery = payBillMatch[1].replace(/\d+(?:[.,]\d{1,2})?/g, '').trim();
-    const pending = db.listBills({ status: 'pending' });
+    const pending = await db.listBills({ status: 'pending' });
     const found = pending.find((b) => {
       const bt = normalizeText(b.title);
       return bt.includes(targetQuery) || targetQuery.includes(bt);
     });
     if (found) {
-      const res = db.markBillPaid(found.id, { createExpense: true, source: 'ia' });
+      const res = await db.markBillPaid(found.id, { createExpense: true, source: 'ia' });
       let reply = `Conta "${found.title}" (${formatBRL(found.amount)}) marcada como paga e lançada nos gastos!`;
       if (res.bill.bill_type === 'recurring') {
         reply += ` Próximo vencimento: ${res.bill.due_date.split('-').reverse().join('/')}.`;
       } else if (res.bill.bill_type === 'installment') {
         const left = res.bill.total_installments - res.bill.paid_installments;
-        reply += left > 0
-          ? ` Parcelas: ${res.bill.paid_installments}/${res.bill.total_installments} (faltam ${left}).`
-          : ` Todas as ${res.bill.total_installments} parcelas quitadas!`;
+        reply +=
+          left > 0
+            ? ` Parcelas: ${res.bill.paid_installments}/${res.bill.total_installments} (faltam ${left}).`
+            : ` Todas as ${res.bill.total_installments} parcelas quitadas!`;
       }
       return { action_type: 'pay_bill', reply, tx: res.transaction || null, verb: 'expense' };
     }
@@ -123,7 +119,14 @@ function processSingleClause(clause, inheritedVerb = null) {
         .replace(/\s+/g, ' ')
         .trim();
       title = title ? title.charAt(0).toUpperCase() + title.slice(1) : 'Conta';
-      const bill = db.addBill({ title, amount, due_date, category: 'Contas', bill_type, total_installments });
+      const bill = await db.addBill({
+        title,
+        amount,
+        due_date,
+        category: 'Contas',
+        bill_type,
+        total_installments,
+      });
       return {
         action_type: 'create_bill',
         reply: `Conta cadastrada: ${bill.title} — ${formatBRL(bill.amount)} (vence ${bill.due_date.split('-').reverse().join('/')}).`,
@@ -137,7 +140,7 @@ function processSingleClause(clause, inheritedVerb = null) {
     const kmMatch = norm.match(/(\d+(?:[.,]\d+)?)/);
     if (kmMatch) {
       const kmVal = parseNumber(kmMatch[1]);
-      const logEntry = db.addMotoLog({ distance_km: kmVal, notes: 'Via Assistente IA', source: 'ia' });
+      const logEntry = await db.addMotoLog({ distance_km: kmVal, notes: 'Via Assistente IA', source: 'ia' });
       return {
         action_type: 'moto_km',
         reply: `Registrado em Trabalho: ${kmVal} km rodados hoje.`,
@@ -151,11 +154,7 @@ function processSingleClause(clause, inheritedVerb = null) {
   const numMatch = clause.match(/(?:r\$\s*)?(\d+(?:[.,]\d{1,2})?)/i);
 
   if (numMatch) {
-    const effectiveType = hasIncomeVerb
-      ? 'income'
-      : hasExpenseVerb
-      ? 'expense'
-      : inheritedVerb;
+    const effectiveType = hasIncomeVerb ? 'income' : hasExpenseVerb ? 'expense' : inheritedVerb;
 
     if (effectiveType === 'income') {
       const amount = parseNumber(numMatch[1]);
@@ -165,7 +164,7 @@ function processSingleClause(clause, inheritedVerb = null) {
       const category = /(moto|entrega|ifood|uber|99|corrida|rappi|loggi|trabalho|diaria)/.test(norm)
         ? 'Trabalho/Entregas'
         : 'Renda Extra';
-      const tx = db.addTransaction({
+      const tx = await db.addTransaction({
         type: 'income',
         amount,
         category,
@@ -186,7 +185,7 @@ function processSingleClause(clause, inheritedVerb = null) {
       const desc =
         cleanDescription(clause, ['gastei', 'comprei', 'paguei', 'saiu', 'despesa', 'gasto', 'abasteci', 'custo']) ||
         category;
-      const tx = db.addTransaction({
+      const tx = await db.addTransaction({
         type: 'expense',
         amount,
         category,
@@ -205,7 +204,7 @@ function processSingleClause(clause, inheritedVerb = null) {
   return null;
 }
 
-function processMessage(rawMessage) {
+async function processMessage(rawMessage) {
   const original = String(rawMessage || '').trim();
   if (!original) {
     return { action_type: 'error', reply: 'Digite uma mensagem. Ex: "Gastei 10 no mercado" ou "ajuda".' };
@@ -213,7 +212,6 @@ function processMessage(rawMessage) {
 
   const norm = normalizeText(original);
 
-  // 1. Help
   if (/^(ajuda|comandos|menu|\?|help|oi|ola|bom dia|boa tarde|boa noite)$/.test(norm)) {
     const reply = [
       'Posso organizar seus gastos, ganhos, contas e trabalho. Exemplos:',
@@ -224,13 +222,12 @@ function processMessage(rawMessage) {
       '• "Paguei conta internet"',
       '• "Resumo" ou "Contas"',
     ].join('\n');
-    const log = db.addAiChatLog({ message: original, reply, action_type: 'help' });
+    const log = await db.addAiChatLog({ message: original, reply, action_type: 'help' });
     return { action_type: 'help', reply, log };
   }
 
-  // 2. Summary
   if (/^(resumo|saldo|hoje|extrato|status)$/.test(norm) || /(quanto gastei|meu saldo|resumo do dia)/.test(norm)) {
-    const s = db.getDashboardSummary();
+    const s = await db.getDashboardSummary();
     const reply = [
       `Resumo de Hoje (${s.today.split('-').reverse().join('/')}):`,
       `• Ganhos: ${formatBRL(s.todayStats.income)}`,
@@ -240,13 +237,12 @@ function processMessage(rawMessage) {
       `• Saldo do mês: ${formatBRL(s.monthStats.net)}`,
       `• Contas pendentes: ${s.bills.pendingCount} (${formatBRL(s.bills.pendingTotal)})`,
     ].join('\n');
-    const log = db.addAiChatLog({ message: original, reply, action_type: 'summary' });
+    const log = await db.addAiChatLog({ message: original, reply, action_type: 'summary' });
     return { action_type: 'summary', reply, log };
   }
 
-  // 3. List pending bills
   if (/^(boletos|contas|vencimentos|contas pendentes|boletos pendentes)$/.test(norm)) {
-    const pending = db.listBills({ status: 'pending' });
+    const pending = await db.listBills({ status: 'pending' });
     let reply = '';
     if (pending.length === 0) {
       reply = 'Você não tem nenhuma conta pendente.';
@@ -263,17 +259,16 @@ function processMessage(rawMessage) {
       });
       reply = `Contas Pendentes (${pending.length}):\n${lines.join('\n')}`;
     }
-    const log = db.addAiChatLog({ message: original, reply, action_type: 'list_bills' });
+    const log = await db.addAiChatLog({ message: original, reply, action_type: 'list_bills' });
     return { action_type: 'list_bills', reply, log };
   }
 
-  // 4. Multi-clause processing
   const clauses = splitClauses(original);
   const results = [];
   let inheritedVerb = null;
 
   for (const clause of clauses) {
-    const res = processSingleClause(clause, inheritedVerb);
+    const res = await processSingleClause(clause, inheritedVerb);
     if (res) {
       if (res.verb) inheritedVerb = res.verb;
       results.push(res);
@@ -286,7 +281,7 @@ function processMessage(rawMessage) {
     const reply = results.map((r) => `• ${r.reply}`).join('\n');
     const action_type = results.length === 1 ? results[0].action_type : 'multi';
 
-    const log = db.addAiChatLog({
+    const log = await db.addAiChatLog({
       message: original,
       reply,
       action_type,
@@ -304,7 +299,6 @@ function processMessage(rawMessage) {
     };
   }
 
-  // Fallback
   const reply = [
     'Não entendi bem esse lançamento. Tente assim:',
     '• "Gastei 10 no mercado"',
@@ -312,7 +306,7 @@ function processMessage(rawMessage) {
     '• "Rodei 80 km"',
     '• "Paguei conta internet"',
   ].join('\n');
-  const log = db.addAiChatLog({ message: original, reply, action_type: 'unknown' });
+  const log = await db.addAiChatLog({ message: original, reply, action_type: 'unknown' });
   return { action_type: 'unknown', reply, log };
 }
 

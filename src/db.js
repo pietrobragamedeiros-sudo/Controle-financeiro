@@ -1,89 +1,212 @@
 const path = require('path');
 const fs = require('fs');
-const { DatabaseSync } = require('node:sqlite');
 
-const DATA_DIR = path.join(__dirname, '..', 'data');
-if (!fs.existsSync(DATA_DIR)) {
-  fs.mkdirSync(DATA_DIR, { recursive: true });
+const DATABASE_URL = process.env.DATABASE_URL || '';
+const isPostgres = Boolean(DATABASE_URL);
+
+let pool = null;
+let sqlite = null;
+let initPromise = null;
+
+if (isPostgres) {
+  const { Pool } = require('pg');
+  pool = new Pool({
+    connectionString: DATABASE_URL,
+    ssl: { rejectUnauthorized: false },
+  });
+} else {
+  const { DatabaseSync } = require('node:sqlite');
+  const DATA_DIR = path.join(__dirname, '..', 'data');
+  if (!fs.existsSync(DATA_DIR)) {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+  }
+  sqlite = new DatabaseSync(path.join(DATA_DIR, 'financas.db'));
 }
 
-const DB_PATH = path.join(DATA_DIR, 'financas.db');
-const db = new DatabaseSync(DB_PATH);
+function toPgParams(sql) {
+  let idx = 0;
+  return sql.replace(/\?/g, () => `$${++idx}`);
+}
 
-db.exec(`
-  PRAGMA journal_mode = WAL;
+async function queryAll(sql, params = []) {
+  await ensureInit();
+  if (isPostgres) {
+    const res = await pool.query(toPgParams(sql), params);
+    return res.rows;
+  }
+  return sqlite.prepare(sql).all(...params);
+}
 
-  CREATE TABLE IF NOT EXISTS transactions (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    type TEXT NOT NULL CHECK(type IN ('expense', 'income')),
-    amount REAL NOT NULL,
-    category TEXT NOT NULL,
-    description TEXT NOT NULL,
-    source TEXT NOT NULL DEFAULT 'web',
-    date TEXT NOT NULL,
-    created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
-  );
+async function queryOne(sql, params = []) {
+  await ensureInit();
+  if (isPostgres) {
+    const res = await pool.query(toPgParams(sql), params);
+    return res.rows[0] || null;
+  }
+  return sqlite.prepare(sql).get(...params) || null;
+}
 
-  CREATE TABLE IF NOT EXISTS bills (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    title TEXT NOT NULL,
-    amount REAL NOT NULL,
-    due_date TEXT NOT NULL,
-    category TEXT NOT NULL DEFAULT 'Contas',
-    status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending', 'paid')),
-    bill_type TEXT NOT NULL DEFAULT 'single' CHECK(bill_type IN ('single', 'recurring', 'installment')),
-    total_installments INTEGER NOT NULL DEFAULT 1,
-    paid_installments INTEGER NOT NULL DEFAULT 0,
-    anchor_day INTEGER,
-    paid_at TEXT,
-    notes TEXT NOT NULL DEFAULT '',
-    created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
-  );
+async function runSql(sql, params = []) {
+  await ensureInit();
+  if (isPostgres) {
+    return pool.query(toPgParams(sql), params);
+  }
+  return sqlite.prepare(sql).run(...params);
+}
 
-  CREATE TABLE IF NOT EXISTS moto_logs (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    date TEXT NOT NULL,
-    start_km REAL,
-    end_km REAL,
-    distance_km REAL NOT NULL DEFAULT 0,
-    earnings REAL NOT NULL DEFAULT 0,
-    fuel_cost REAL NOT NULL DEFAULT 0,
-    extra_cost REAL NOT NULL DEFAULT 0,
-    earn_tx_id INTEGER,
-    fuel_tx_id INTEGER,
-    extra_tx_id INTEGER,
-    status TEXT NOT NULL DEFAULT 'closed' CHECK(status IN ('active', 'closed')),
-    notes TEXT NOT NULL DEFAULT '',
-    created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
-  );
+async function insertAndGet(table, columns, values) {
+  await ensureInit();
+  const placeholders = columns.map(() => '?').join(', ');
+  const colList = columns.join(', ');
+  if (isPostgres) {
+    const sql = `INSERT INTO ${table} (${colList}) VALUES (${placeholders}) RETURNING *`;
+    const res = await pool.query(toPgParams(sql), values);
+    return res.rows[0];
+  }
+  const sql = `INSERT INTO ${table} (${colList}) VALUES (${placeholders})`;
+  const res = sqlite.prepare(sql).run(...values);
+  return sqlite.prepare(`SELECT * FROM ${table} WHERE id = ?`).get(res.lastInsertRowid);
+}
 
-  CREATE TABLE IF NOT EXISTS ai_chat_logs (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    message TEXT NOT NULL,
-    reply TEXT NOT NULL,
-    action_type TEXT NOT NULL DEFAULT 'info',
-    linked_type TEXT,
-    linked_id INTEGER,
-    linked_ids TEXT,
-    created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
-  );
-`);
+async function ensureInit() {
+  if (initPromise) return initPromise;
+  initPromise = (async () => {
+    if (isPostgres) {
+      await pool.query(`
+        CREATE TABLE IF NOT EXISTS transactions (
+          id SERIAL PRIMARY KEY,
+          type TEXT NOT NULL CHECK(type IN ('expense', 'income')),
+          amount DOUBLE PRECISION NOT NULL,
+          category TEXT NOT NULL,
+          description TEXT NOT NULL,
+          source TEXT NOT NULL DEFAULT 'web',
+          date TEXT NOT NULL,
+          created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
 
-const migrations = [
-  "ALTER TABLE bills ADD COLUMN bill_type TEXT NOT NULL DEFAULT 'single'",
-  "ALTER TABLE bills ADD COLUMN total_installments INTEGER NOT NULL DEFAULT 1",
-  "ALTER TABLE bills ADD COLUMN paid_installments INTEGER NOT NULL DEFAULT 0",
-  "ALTER TABLE bills ADD COLUMN anchor_day INTEGER",
-  "ALTER TABLE moto_logs ADD COLUMN extra_cost REAL NOT NULL DEFAULT 0",
-  "ALTER TABLE moto_logs ADD COLUMN earn_tx_id INTEGER",
-  "ALTER TABLE moto_logs ADD COLUMN fuel_tx_id INTEGER",
-  "ALTER TABLE moto_logs ADD COLUMN extra_tx_id INTEGER",
-  "ALTER TABLE ai_chat_logs ADD COLUMN linked_ids TEXT",
-];
-for (const sql of migrations) {
-  try {
-    db.exec(sql);
-  } catch (_) {}
+        CREATE TABLE IF NOT EXISTS bills (
+          id SERIAL PRIMARY KEY,
+          title TEXT NOT NULL,
+          amount DOUBLE PRECISION NOT NULL,
+          due_date TEXT NOT NULL,
+          category TEXT NOT NULL DEFAULT 'Contas',
+          status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending', 'paid')),
+          bill_type TEXT NOT NULL DEFAULT 'single' CHECK(bill_type IN ('single', 'recurring', 'installment')),
+          total_installments INTEGER NOT NULL DEFAULT 1,
+          paid_installments INTEGER NOT NULL DEFAULT 0,
+          anchor_day INTEGER,
+          paid_at TEXT,
+          notes TEXT NOT NULL DEFAULT '',
+          created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+
+        CREATE TABLE IF NOT EXISTS moto_logs (
+          id SERIAL PRIMARY KEY,
+          date TEXT NOT NULL,
+          start_km DOUBLE PRECISION,
+          end_km DOUBLE PRECISION,
+          distance_km DOUBLE PRECISION NOT NULL DEFAULT 0,
+          earnings DOUBLE PRECISION NOT NULL DEFAULT 0,
+          fuel_cost DOUBLE PRECISION NOT NULL DEFAULT 0,
+          extra_cost DOUBLE PRECISION NOT NULL DEFAULT 0,
+          earn_tx_id INTEGER,
+          fuel_tx_id INTEGER,
+          extra_tx_id INTEGER,
+          status TEXT NOT NULL DEFAULT 'closed' CHECK(status IN ('active', 'closed')),
+          notes TEXT NOT NULL DEFAULT '',
+          created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+
+        CREATE TABLE IF NOT EXISTS ai_chat_logs (
+          id SERIAL PRIMARY KEY,
+          message TEXT NOT NULL,
+          reply TEXT NOT NULL,
+          action_type TEXT NOT NULL DEFAULT 'info',
+          linked_type TEXT,
+          linked_id INTEGER,
+          linked_ids TEXT,
+          created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+      `);
+    } else {
+      sqlite.exec(`
+        PRAGMA journal_mode = WAL;
+
+        CREATE TABLE IF NOT EXISTS transactions (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          type TEXT NOT NULL CHECK(type IN ('expense', 'income')),
+          amount REAL NOT NULL,
+          category TEXT NOT NULL,
+          description TEXT NOT NULL,
+          source TEXT NOT NULL DEFAULT 'web',
+          date TEXT NOT NULL,
+          created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+        );
+
+        CREATE TABLE IF NOT EXISTS bills (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          title TEXT NOT NULL,
+          amount REAL NOT NULL,
+          due_date TEXT NOT NULL,
+          category TEXT NOT NULL DEFAULT 'Contas',
+          status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending', 'paid')),
+          bill_type TEXT NOT NULL DEFAULT 'single' CHECK(bill_type IN ('single', 'recurring', 'installment')),
+          total_installments INTEGER NOT NULL DEFAULT 1,
+          paid_installments INTEGER NOT NULL DEFAULT 0,
+          anchor_day INTEGER,
+          paid_at TEXT,
+          notes TEXT NOT NULL DEFAULT '',
+          created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+        );
+
+        CREATE TABLE IF NOT EXISTS moto_logs (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          date TEXT NOT NULL,
+          start_km REAL,
+          end_km REAL,
+          distance_km REAL NOT NULL DEFAULT 0,
+          earnings REAL NOT NULL DEFAULT 0,
+          fuel_cost REAL NOT NULL DEFAULT 0,
+          extra_cost REAL NOT NULL DEFAULT 0,
+          earn_tx_id INTEGER,
+          fuel_tx_id INTEGER,
+          extra_tx_id INTEGER,
+          status TEXT NOT NULL DEFAULT 'closed' CHECK(status IN ('active', 'closed')),
+          notes TEXT NOT NULL DEFAULT '',
+          created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+        );
+
+        CREATE TABLE IF NOT EXISTS ai_chat_logs (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          message TEXT NOT NULL,
+          reply TEXT NOT NULL,
+          action_type TEXT NOT NULL DEFAULT 'info',
+          linked_type TEXT,
+          linked_id INTEGER,
+          linked_ids TEXT,
+          created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+        );
+      `);
+
+      const migrations = [
+        "ALTER TABLE bills ADD COLUMN bill_type TEXT NOT NULL DEFAULT 'single'",
+        "ALTER TABLE bills ADD COLUMN total_installments INTEGER NOT NULL DEFAULT 1",
+        "ALTER TABLE bills ADD COLUMN paid_installments INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE bills ADD COLUMN anchor_day INTEGER",
+        "ALTER TABLE moto_logs ADD COLUMN extra_cost REAL NOT NULL DEFAULT 0",
+        "ALTER TABLE moto_logs ADD COLUMN earn_tx_id INTEGER",
+        "ALTER TABLE moto_logs ADD COLUMN fuel_tx_id INTEGER",
+        "ALTER TABLE moto_logs ADD COLUMN extra_tx_id INTEGER",
+        "ALTER TABLE ai_chat_logs ADD COLUMN linked_ids TEXT",
+      ];
+      for (const sql of migrations) {
+        try {
+          sqlite.exec(sql);
+        } catch (_) {}
+      }
+    }
+  })();
+  return initPromise;
 }
 
 function getLocalDateString(date = new Date()) {
@@ -114,53 +237,53 @@ function addOneMonth(isoDate, anchorDay) {
 }
 
 // --- Transactions ---
-function addTransaction({ type, amount, category, description, source = 'web', date }) {
+async function addTransaction({ type, amount, category, description, source = 'web', date }) {
   const txDate = date || getLocalDateString();
-  const stmt = db.prepare(`
-    INSERT INTO transactions (type, amount, category, description, source, date)
-    VALUES (?, ?, ?, ?, ?, ?)
-  `);
-  const res = stmt.run(type, Number(amount), category || 'Outros', description || '', source, txDate);
-  return db.prepare('SELECT * FROM transactions WHERE id = ?').get(res.lastInsertRowid);
+  return insertAndGet(
+    'transactions',
+    ['type', 'amount', 'category', 'description', 'source', 'date'],
+    [type, Number(amount), category || 'Outros', description || '', source, txDate]
+  );
 }
 
-function updateTransaction(id, fields) {
-  const existing = db.prepare('SELECT * FROM transactions WHERE id = ?').get(Number(id));
+async function updateTransaction(id, fields) {
+  const existing = await queryOne('SELECT * FROM transactions WHERE id = ?', [Number(id)]);
   if (!existing) return null;
 
   const type = fields.type && ['expense', 'income'].includes(fields.type) ? fields.type : existing.type;
-  const amount = fields.amount != null && Number.isFinite(Number(fields.amount)) ? Number(fields.amount) : existing.amount;
+  const amount =
+    fields.amount != null && Number.isFinite(Number(fields.amount))
+      ? Number(fields.amount)
+      : existing.amount;
   const category = fields.category || existing.category;
   const description = fields.description != null ? String(fields.description) : existing.description;
   const date = fields.date || existing.date;
 
-  db.prepare(`
-    UPDATE transactions
-    SET type = ?, amount = ?, category = ?, description = ?, date = ?
-    WHERE id = ?
-  `).run(type, amount, category, description, date, Number(id));
-
-  return db.prepare('SELECT * FROM transactions WHERE id = ?').get(Number(id));
+  await runSql(
+    `UPDATE transactions SET type = ?, amount = ?, category = ?, description = ?, date = ? WHERE id = ?`,
+    [type, amount, category, description, date, Number(id)]
+  );
+  return queryOne('SELECT * FROM transactions WHERE id = ?', [Number(id)]);
 }
 
-function listTransactions({ month, type, category, search, limit = 100 } = {}) {
+async function listTransactions({ month, type, category, search, limit = 100 } = {}) {
   const clauses = [];
   const params = [];
 
   if (month) {
-    clauses.push("substr(date, 1, 7) = ?");
+    clauses.push('substr(date, 1, 7) = ?');
     params.push(month);
   }
   if (type && (type === 'expense' || type === 'income')) {
-    clauses.push("type = ?");
+    clauses.push('type = ?');
     params.push(type);
   }
   if (category && category !== 'Todas') {
-    clauses.push("category = ?");
+    clauses.push('category = ?');
     params.push(category);
   }
   if (search) {
-    clauses.push("(lower(description) LIKE ? OR lower(category) LIKE ?)");
+    clauses.push('(lower(description) LIKE ? OR lower(category) LIKE ?)');
     const q = `%${search.toLowerCase()}%`;
     params.push(q, q);
   }
@@ -168,15 +291,15 @@ function listTransactions({ month, type, category, search, limit = 100 } = {}) {
   const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
   const sql = `SELECT * FROM transactions ${where} ORDER BY date DESC, id DESC LIMIT ?`;
   params.push(Number(limit));
-  return db.prepare(sql).all(...params);
+  return queryAll(sql, params);
 }
 
-function deleteTransaction(id) {
-  return db.prepare('DELETE FROM transactions WHERE id = ?').run(Number(id));
+async function deleteTransaction(id) {
+  return runSql('DELETE FROM transactions WHERE id = ?', [Number(id)]);
 }
 
 // --- Bills (Contas) ---
-function addBill({
+async function addBill({
   title,
   amount,
   due_date,
@@ -190,25 +313,24 @@ function addBill({
   const totalInst = type === 'installment' ? Math.max(2, parseInt(total_installments, 10) || 2) : 1;
   const anchorDay = Number(due.split('-')[2]) || 1;
 
-  const stmt = db.prepare(`
-    INSERT INTO bills (title, amount, due_date, category, status, bill_type, total_installments, paid_installments, anchor_day, notes)
-    VALUES (?, ?, ?, ?, 'pending', ?, ?, 0, ?, ?)
-  `);
-  const res = stmt.run(title, Number(amount), due, category, type, totalInst, anchorDay, notes);
-  return db.prepare('SELECT * FROM bills WHERE id = ?').get(res.lastInsertRowid);
+  return insertAndGet(
+    'bills',
+    ['title', 'amount', 'due_date', 'category', 'status', 'bill_type', 'total_installments', 'paid_installments', 'anchor_day', 'notes'],
+    [title, Number(amount), due, category, 'pending', type, totalInst, 0, anchorDay, notes]
+  );
 }
 
-function listBills({ status } = {}) {
+async function listBills({ status } = {}) {
   if (status && (status === 'pending' || status === 'paid')) {
-    return db.prepare('SELECT * FROM bills WHERE status = ? ORDER BY due_date ASC, id DESC').all(status);
+    return queryAll('SELECT * FROM bills WHERE status = ? ORDER BY due_date ASC, id DESC', [status]);
   }
-  return db
-    .prepare("SELECT * FROM bills ORDER BY CASE WHEN status = 'pending' THEN 0 ELSE 1 END, due_date ASC, id DESC")
-    .all();
+  return queryAll(
+    "SELECT * FROM bills ORDER BY CASE WHEN status = 'pending' THEN 0 ELSE 1 END, due_date ASC, id DESC"
+  );
 }
 
-function markBillPaid(id, { createExpense = true, source = 'web' } = {}) {
-  const bill = db.prepare('SELECT * FROM bills WHERE id = ?').get(Number(id));
+async function markBillPaid(id, { createExpense = true, source = 'web' } = {}) {
+  const bill = await queryOne('SELECT * FROM bills WHERE id = ?', [Number(id)]);
   if (!bill) return null;
   if (bill.status === 'paid') return { bill, transaction: null };
 
@@ -222,7 +344,7 @@ function markBillPaid(id, { createExpense = true, source = 'web' } = {}) {
       : '';
 
   if (createExpense) {
-    transaction = addTransaction({
+    transaction = await addTransaction({
       type: 'expense',
       amount: bill.amount,
       category: bill.category || 'Contas',
@@ -234,54 +356,62 @@ function markBillPaid(id, { createExpense = true, source = 'web' } = {}) {
 
   if (bill.bill_type === 'recurring') {
     const nextDue = addOneMonth(bill.due_date, anchor);
-    db.prepare(`
-      UPDATE bills
-      SET due_date = ?, paid_at = ?, status = 'pending', paid_installments = paid_installments + 1
-      WHERE id = ?
-    `).run(nextDue, today, bill.id);
+    await runSql(
+      `UPDATE bills SET due_date = ?, paid_at = ?, status = 'pending', paid_installments = paid_installments + 1 WHERE id = ?`,
+      [nextDue, today, bill.id]
+    );
   } else if (bill.bill_type === 'installment') {
     const newPaid = (bill.paid_installments || 0) + 1;
     const isFinished = newPaid >= (bill.total_installments || 1);
     const nextDue = isFinished ? bill.due_date : addOneMonth(bill.due_date, anchor);
     const nextStatus = isFinished ? 'paid' : 'pending';
 
-    db.prepare(`
-      UPDATE bills
-      SET due_date = ?, paid_at = ?, paid_installments = ?, status = ?
-      WHERE id = ?
-    `).run(nextDue, today, newPaid, nextStatus, bill.id);
-  } else {
-    db.prepare(`UPDATE bills SET status = 'paid', paid_at = ?, paid_installments = 1 WHERE id = ?`).run(
-      today,
-      bill.id
+    await runSql(
+      `UPDATE bills SET due_date = ?, paid_at = ?, paid_installments = ?, status = ? WHERE id = ?`,
+      [nextDue, today, newPaid, nextStatus, bill.id]
     );
+  } else {
+    await runSql(`UPDATE bills SET status = 'paid', paid_at = ?, paid_installments = 1 WHERE id = ?`, [
+      today,
+      bill.id,
+    ]);
   }
 
-  const updated = db.prepare('SELECT * FROM bills WHERE id = ?').get(bill.id);
+  const updated = await queryOne('SELECT * FROM bills WHERE id = ?', [bill.id]);
   return { bill: updated, transaction };
 }
 
-function deleteBill(id) {
-  return db.prepare('DELETE FROM bills WHERE id = ?').run(Number(id));
+async function deleteBill(id) {
+  return runSql('DELETE FROM bills WHERE id = ?', [Number(id)]);
 }
 
 // --- Trabalho / KM Logs ---
-function syncLinkedTransaction(existingTxId, { amount, type, category, description, source, date }) {
+async function syncLinkedTransaction(existingTxId, { amount, type, category, description, source, date }) {
   if (amount > 0) {
     if (existingTxId) {
-      const updated = updateTransaction(existingTxId, { type, amount, category, description, date });
+      const updated = await updateTransaction(existingTxId, { type, amount, category, description, date });
       if (updated) return updated.id;
     }
-    const created = addTransaction({ type, amount, category, description, source, date });
+    const created = await addTransaction({ type, amount, category, description, source, date });
     return created.id;
   }
   if (existingTxId) {
-    deleteTransaction(existingTxId);
+    await deleteTransaction(existingTxId);
   }
   return null;
 }
 
-function addMotoLog({ date, start_km, end_km, distance_km, earnings = 0, fuel_cost = 0, extra_cost = 0, notes = '', source = 'web' }) {
+async function addMotoLog({
+  date,
+  start_km,
+  end_km,
+  distance_km,
+  earnings = 0,
+  fuel_cost = 0,
+  extra_cost = 0,
+  notes = '',
+  source = 'web',
+}) {
   const logDate = date || getLocalDateString();
   const hasStart = start_km != null && start_km !== '';
   const hasEnd = end_km != null && end_km !== '';
@@ -303,7 +433,7 @@ function addMotoLog({ date, start_km, end_km, distance_km, earnings = 0, fuel_co
   const fuelVal = Math.max(0, Number(fuel_cost || 0));
   const extraVal = Math.max(0, Number(extra_cost || 0));
 
-  const earnTxId = syncLinkedTransaction(null, {
+  const earnTxId = await syncLinkedTransaction(null, {
     amount: earnVal,
     type: 'income',
     category: 'Trabalho/Entregas',
@@ -311,7 +441,7 @@ function addMotoLog({ date, start_km, end_km, distance_km, earnings = 0, fuel_co
     source,
     date: logDate,
   });
-  const fuelTxId = syncLinkedTransaction(null, {
+  const fuelTxId = await syncLinkedTransaction(null, {
     amount: fuelVal,
     type: 'expense',
     category: 'Combustível',
@@ -319,7 +449,7 @@ function addMotoLog({ date, start_km, end_km, distance_km, earnings = 0, fuel_co
     source,
     date: logDate,
   });
-  const extraTxId = syncLinkedTransaction(null, {
+  const extraTxId = await syncLinkedTransaction(null, {
     amount: extraVal,
     type: 'expense',
     category: 'Adicionais',
@@ -328,21 +458,30 @@ function addMotoLog({ date, start_km, end_km, distance_km, earnings = 0, fuel_co
     date: logDate,
   });
 
-  const stmt = db.prepare(`
-    INSERT INTO moto_logs (date, start_km, end_km, distance_km, earnings, fuel_cost, extra_cost, earn_tx_id, fuel_tx_id, extra_tx_id, status, notes)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `);
-  const res = stmt.run(logDate, sKm, eKm, dist, earnVal, fuelVal, extraVal, earnTxId, fuelTxId, extraTxId, status, notes || '');
-  return db.prepare('SELECT * FROM moto_logs WHERE id = ?').get(res.lastInsertRowid);
+  return insertAndGet(
+    'moto_logs',
+    ['date', 'start_km', 'end_km', 'distance_km', 'earnings', 'fuel_cost', 'extra_cost', 'earn_tx_id', 'fuel_tx_id', 'extra_tx_id', 'status', 'notes'],
+    [logDate, sKm, eKm, dist, earnVal, fuelVal, extraVal, earnTxId, fuelTxId, extraTxId, status, notes || '']
+  );
 }
 
-function updateMotoLog(id, fields) {
-  const existing = db.prepare('SELECT * FROM moto_logs WHERE id = ?').get(Number(id));
+async function updateMotoLog(id, fields) {
+  const existing = await queryOne('SELECT * FROM moto_logs WHERE id = ?', [Number(id)]);
   if (!existing) return null;
 
   const logDate = fields.date || existing.date;
-  const sKm = fields.start_km !== undefined ? (fields.start_km === '' || fields.start_km === null ? null : Number(fields.start_km)) : existing.start_km;
-  const eKm = fields.end_km !== undefined ? (fields.end_km === '' || fields.end_km === null ? null : Number(fields.end_km)) : existing.end_km;
+  const sKm =
+    fields.start_km !== undefined
+      ? fields.start_km === '' || fields.start_km === null
+        ? null
+        : Number(fields.start_km)
+      : existing.start_km;
+  const eKm =
+    fields.end_km !== undefined
+      ? fields.end_km === '' || fields.end_km === null
+        ? null
+        : Number(fields.end_km)
+      : existing.end_km;
 
   let dist = existing.distance_km;
   let status = existing.status;
@@ -362,7 +501,7 @@ function updateMotoLog(id, fields) {
   const extraVal = fields.extra_cost !== undefined ? Math.max(0, Number(fields.extra_cost || 0)) : existing.extra_cost;
   const notes = fields.notes !== undefined ? String(fields.notes || '') : existing.notes;
 
-  const earnTxId = syncLinkedTransaction(existing.earn_tx_id, {
+  const earnTxId = await syncLinkedTransaction(existing.earn_tx_id, {
     amount: earnVal,
     type: 'income',
     category: 'Trabalho/Entregas',
@@ -370,7 +509,7 @@ function updateMotoLog(id, fields) {
     source: 'web',
     date: logDate,
   });
-  const fuelTxId = syncLinkedTransaction(existing.fuel_tx_id, {
+  const fuelTxId = await syncLinkedTransaction(existing.fuel_tx_id, {
     amount: fuelVal,
     type: 'expense',
     category: 'Combustível',
@@ -378,7 +517,7 @@ function updateMotoLog(id, fields) {
     source: 'web',
     date: logDate,
   });
-  const extraTxId = syncLinkedTransaction(existing.extra_tx_id, {
+  const extraTxId = await syncLinkedTransaction(existing.extra_tx_id, {
     amount: extraVal,
     type: 'expense',
     category: 'Adicionais',
@@ -387,76 +526,79 @@ function updateMotoLog(id, fields) {
     date: logDate,
   });
 
-  db.prepare(`
-    UPDATE moto_logs
-    SET date = ?, start_km = ?, end_km = ?, distance_km = ?, earnings = ?, fuel_cost = ?, extra_cost = ?,
-        earn_tx_id = ?, fuel_tx_id = ?, extra_tx_id = ?, status = ?, notes = ?
-    WHERE id = ?
-  `).run(logDate, sKm, eKm, dist, earnVal, fuelVal, extraVal, earnTxId, fuelTxId, extraTxId, status, notes, Number(id));
+  await runSql(
+    `UPDATE moto_logs
+     SET date = ?, start_km = ?, end_km = ?, distance_km = ?, earnings = ?, fuel_cost = ?, extra_cost = ?,
+         earn_tx_id = ?, fuel_tx_id = ?, extra_tx_id = ?, status = ?, notes = ?
+     WHERE id = ?`,
+    [logDate, sKm, eKm, dist, earnVal, fuelVal, extraVal, earnTxId, fuelTxId, extraTxId, status, notes, Number(id)]
+  );
 
-  return db.prepare('SELECT * FROM moto_logs WHERE id = ?').get(Number(id));
+  return queryOne('SELECT * FROM moto_logs WHERE id = ?', [Number(id)]);
 }
 
-function listMotoLogs(limit = 60) {
-  return db.prepare('SELECT * FROM moto_logs ORDER BY date DESC, id DESC LIMIT ?').all(Number(limit));
+async function listMotoLogs(limit = 60) {
+  return queryAll('SELECT * FROM moto_logs ORDER BY date DESC, id DESC LIMIT ?', [Number(limit)]);
 }
 
-function deleteMotoLog(id) {
-  const existing = db.prepare('SELECT * FROM moto_logs WHERE id = ?').get(Number(id));
+async function deleteMotoLog(id) {
+  const existing = await queryOne('SELECT * FROM moto_logs WHERE id = ?', [Number(id)]);
   if (existing) {
-    if (existing.earn_tx_id) deleteTransaction(existing.earn_tx_id);
-    if (existing.fuel_tx_id) deleteTransaction(existing.fuel_tx_id);
-    if (existing.extra_tx_id) deleteTransaction(existing.extra_tx_id);
+    if (existing.earn_tx_id) await deleteTransaction(existing.earn_tx_id);
+    if (existing.fuel_tx_id) await deleteTransaction(existing.fuel_tx_id);
+    if (existing.extra_tx_id) await deleteTransaction(existing.extra_tx_id);
   }
-  return db.prepare('DELETE FROM moto_logs WHERE id = ?').run(Number(id));
+  return runSql('DELETE FROM moto_logs WHERE id = ?', [Number(id)]);
 }
 
 // --- AI Chat Logs ---
-function addAiChatLog({ message, reply, action_type = 'info', linked_type = null, linked_id = null, linked_ids = null }) {
+async function addAiChatLog({ message, reply, action_type = 'info', linked_type = null, linked_id = null, linked_ids = null }) {
   const idsJson = Array.isArray(linked_ids) ? JSON.stringify(linked_ids) : linked_ids;
-  const res = db.prepare(`
-    INSERT INTO ai_chat_logs (message, reply, action_type, linked_type, linked_id, linked_ids)
-    VALUES (?, ?, ?, ?, ?, ?)
-  `).run(message, reply, action_type, linked_type, linked_id, idsJson);
-  return db.prepare('SELECT * FROM ai_chat_logs WHERE id = ?').get(res.lastInsertRowid);
+  return insertAndGet(
+    'ai_chat_logs',
+    ['message', 'reply', 'action_type', 'linked_type', 'linked_id', 'linked_ids'],
+    [message, reply, action_type, linked_type, linked_id, idsJson]
+  );
 }
 
-function listAiChatLogs(limit = 40) {
-  return db.prepare('SELECT * FROM ai_chat_logs ORDER BY id DESC LIMIT ?').all(Number(limit));
+async function listAiChatLogs(limit = 40) {
+  return queryAll('SELECT * FROM ai_chat_logs ORDER BY id DESC LIMIT ?', [Number(limit)]);
 }
 
 // --- Dashboard Summary ---
-function getDashboardSummary(month) {
+async function getDashboardSummary(month) {
   const today = getLocalDateString();
   const targetMonth = month || getLocalMonthString();
 
-  const todayStats = db.prepare(`
-    SELECT
-      COALESCE(SUM(CASE WHEN type = 'income' THEN amount ELSE 0 END), 0) AS income,
-      COALESCE(SUM(CASE WHEN type = 'expense' THEN amount ELSE 0 END), 0) AS expense
-    FROM transactions
-    WHERE date = ?
-  `).get(today);
+  const todayStats = await queryOne(
+    `SELECT
+       COALESCE(SUM(CASE WHEN type = 'income' THEN amount ELSE 0 END), 0) AS income,
+       COALESCE(SUM(CASE WHEN type = 'expense' THEN amount ELSE 0 END), 0) AS expense
+     FROM transactions WHERE date = ?`,
+    [today]
+  );
 
-  const monthStats = db.prepare(`
-    SELECT
-      COALESCE(SUM(CASE WHEN type = 'income' THEN amount ELSE 0 END), 0) AS income,
-      COALESCE(SUM(CASE WHEN type = 'expense' THEN amount ELSE 0 END), 0) AS expense
-    FROM transactions
-    WHERE substr(date, 1, 7) = ?
-  `).get(targetMonth);
+  const monthStats = await queryOne(
+    `SELECT
+       COALESCE(SUM(CASE WHEN type = 'income' THEN amount ELSE 0 END), 0) AS income,
+       COALESCE(SUM(CASE WHEN type = 'expense' THEN amount ELSE 0 END), 0) AS expense
+     FROM transactions WHERE substr(date, 1, 7) = ?`,
+    [targetMonth]
+  );
 
-  const todayKmRow = db.prepare(`
-    SELECT COALESCE(SUM(distance_km), 0) AS km FROM moto_logs WHERE date = ?
-  `).get(today);
+  const todayKmRow = await queryOne(
+    'SELECT COALESCE(SUM(distance_km), 0) AS km FROM moto_logs WHERE date = ?',
+    [today]
+  );
 
-  const monthKmRow = db.prepare(`
-    SELECT COALESCE(SUM(distance_km), 0) AS km FROM moto_logs WHERE substr(date, 1, 7) = ?
-  `).get(targetMonth);
+  const monthKmRow = await queryOne(
+    'SELECT COALESCE(SUM(distance_km), 0) AS km FROM moto_logs WHERE substr(date, 1, 7) = ?',
+    [targetMonth]
+  );
 
-  const pendingBills = db.prepare(`
-    SELECT * FROM bills WHERE status = 'pending' ORDER BY due_date ASC
-  `).all();
+  const pendingBills = await queryAll(
+    "SELECT * FROM bills WHERE status = 'pending' ORDER BY due_date ASC"
+  );
 
   const pendingTotal = pendingBills.reduce((acc, b) => acc + Number(b.amount || 0), 0);
   const overdueCount = pendingBills.filter((b) => b.due_date < today).length;
@@ -466,12 +608,13 @@ function getDashboardSummary(month) {
     const d = new Date();
     d.setDate(d.getDate() - i);
     const ds = getLocalDateString(d);
-    const row = db.prepare(`
-      SELECT
-        COALESCE(SUM(CASE WHEN type = 'income' THEN amount ELSE 0 END), 0) AS income,
-        COALESCE(SUM(CASE WHEN type = 'expense' THEN amount ELSE 0 END), 0) AS expense
-      FROM transactions WHERE date = ?
-    `).get(ds);
+    const row = await queryOne(
+      `SELECT
+         COALESCE(SUM(CASE WHEN type = 'income' THEN amount ELSE 0 END), 0) AS income,
+         COALESCE(SUM(CASE WHEN type = 'expense' THEN amount ELSE 0 END), 0) AS expense
+       FROM transactions WHERE date = ?`,
+      [ds]
+    );
     last7Days.push({
       date: ds,
       label: `${ds.slice(8, 10)}/${ds.slice(5, 7)}`,
@@ -480,31 +623,33 @@ function getDashboardSummary(month) {
     });
   }
 
-  const expensesByCategory = db.prepare(`
-    SELECT category, COALESCE(SUM(amount), 0) AS total
-    FROM transactions
-    WHERE type = 'expense' AND substr(date, 1, 7) = ?
-    GROUP BY category
-    ORDER BY total DESC
-  `).all(targetMonth);
+  const expensesByCategory = await queryAll(
+    `SELECT category, COALESCE(SUM(amount), 0) AS total
+     FROM transactions
+     WHERE type = 'expense' AND substr(date, 1, 7) = ?
+     GROUP BY category
+     ORDER BY total DESC`,
+    [targetMonth]
+  );
 
-  const monthKm = Number(monthKmRow.km || 0);
-  const monthIncome = Number(monthStats.income || 0);
+  const monthKm = Number(monthKmRow?.km || 0);
+  const monthIncome = Number(monthStats?.income || 0);
   const earningsPerKm = monthKm > 0 ? monthIncome / monthKm : 0;
 
   return {
     today,
     month: targetMonth,
+    storage: isPostgres ? 'supabase-postgres' : 'sqlite-local',
     todayStats: {
-      income: Number(todayStats.income),
-      expense: Number(todayStats.expense),
-      net: Number(todayStats.income) - Number(todayStats.expense),
-      km: Number(todayKmRow.km || 0),
+      income: Number(todayStats?.income || 0),
+      expense: Number(todayStats?.expense || 0),
+      net: Number(todayStats?.income || 0) - Number(todayStats?.expense || 0),
+      km: Number(todayKmRow?.km || 0),
     },
     monthStats: {
       income: monthIncome,
-      expense: Number(monthStats.expense),
-      net: monthIncome - Number(monthStats.expense),
+      expense: Number(monthStats?.expense || 0),
+      net: monthIncome - Number(monthStats?.expense || 0),
       km: monthKm,
       earningsPerKm,
     },
@@ -516,13 +661,25 @@ function getDashboardSummary(month) {
     },
     charts: {
       last7Days,
-      expensesByCategory,
+      expensesByCategory: expensesByCategory.map((c) => ({
+        category: c.category,
+        total: Number(c.total),
+      })),
     },
   };
 }
 
+async function clearAllData() {
+  await runSql('DELETE FROM transactions');
+  await runSql('DELETE FROM bills');
+  await runSql('DELETE FROM moto_logs');
+  await runSql('DELETE FROM ai_chat_logs');
+}
+
 module.exports = {
-  db,
+  isPostgres,
+  ensureInit,
+  clearAllData,
   getLocalDateString,
   getLocalMonthString,
   addOneMonth,

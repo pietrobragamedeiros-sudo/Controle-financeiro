@@ -36,7 +36,8 @@ function request(server, method, urlPath, body) {
 }
 
 async function run() {
-  db.db.exec('DELETE FROM transactions; DELETE FROM bills; DELETE FROM moto_logs; DELETE FROM ai_chat_logs;');
+  await db.ensureInit();
+  await db.clearAllData();
   const server = app.listen(0);
   try {
     // 1. Static HTML labels
@@ -84,7 +85,7 @@ async function run() {
     assert.equal(night.body.extra_cost, 15);
 
     // Verify Adicionais category was created
-    const extraTx = db.listTransactions({ category: 'Adicionais' });
+    const extraTx = await db.listTransactions({ category: 'Adicionais' });
     assert.equal(extraTx.length, 1);
     assert.equal(extraTx[0].amount, 15);
 
@@ -100,7 +101,7 @@ async function run() {
     assert.equal(recPaid.body.bill.due_date, '2027-01-11');
 
     // Clean up test data
-    db.db.exec('DELETE FROM transactions; DELETE FROM bills; DELETE FROM moto_logs; DELETE FROM ai_chat_logs;');
+    await db.clearAllData();
     console.log('ALL TESTS PASSED!');
   } finally {
     server.close();
